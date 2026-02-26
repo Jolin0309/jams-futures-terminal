@@ -1,6 +1,7 @@
 import math
 import time
 import sqlite3
+import requests
 from datetime import datetime, date, timedelta
 
 import streamlit as st
@@ -252,11 +253,16 @@ def prob_touch_barrier(S0, B, T, r, q, sigma, barrier_type: str):
     return max(0.0, min(1.0, float(p)))
 
 # =========================
-# DATA (Yahoo)
+# DATA (Yahoo) - CLOUD ANTI-BAN VERSION
 # =========================
+yf_session = requests.Session()
+yf_session.headers.update({
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
+})
+
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_spot(ticker: str):
-    t = yf.Ticker(ticker)
+    t = yf.Ticker(ticker, session=yf_session)
     hist = t.history(period="2y", interval="1d")
     if hist is None or hist.empty:
         raise RuntimeError("No price data returned from Yahoo.")
@@ -266,7 +272,7 @@ def fetch_spot(ticker: str):
 
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_expiries(ticker: str):
-    t = yf.Ticker(ticker)
+    t = yf.Ticker(ticker, session=yf_session)
     exps = t.options
     if not exps:
         raise RuntimeError("No options expiries returned.")
@@ -274,7 +280,7 @@ def fetch_expiries(ticker: str):
 
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_chain(ticker: str, expiry: str):
-    t = yf.Ticker(ticker)
+    t = yf.Ticker(ticker, session=yf_session)
     oc = t.option_chain(expiry)
     calls = oc.calls.copy()
     puts = oc.puts.copy()
@@ -287,11 +293,16 @@ def fetch_chain(ticker: str, expiry: str):
 def normalize_all_chains(ticker: str, expiries: list[str], spot: float) -> pd.DataFrame:
     today = date.today()
     frames = []
-    for ex in expiries:
+    
+    # ⚠️ 雲端防護：限制只抓取最近 8 個合約，防止被 Yahoo 封鎖
+    safe_expiries = expiries[:8]
+    
+    for ex in safe_expiries:
         df = fetch_chain(ticker, ex)
         exp_date = pd.to_datetime(ex).date()
         df["dte"] = int((exp_date - today).days)
         frames.append(df)
+        time.sleep(0.3) # ⚠️ 雲端防護：請求減速帶
 
     big = pd.concat(frames, ignore_index=True)
     big["strike"] = pd.to_numeric(big["strike"], errors="coerce")
@@ -685,7 +696,8 @@ with tabs[6]:
         end_dt = datetime.today()
         start_dt = end_dt - timedelta(days=180)
 
-        raw_df = yf.download(tickers, start=start_dt, end=end_dt, group_by="ticker")
+        # ⚠️ 雲端防護機制：套用防封鎖 session
+        raw_df = yf.download(tickers, start=start_dt, end=end_dt, group_by="ticker", session=yf_session)
         if raw_df.empty:
             return pd.DataFrame()
 
